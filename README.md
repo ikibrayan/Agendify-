@@ -1,6 +1,8 @@
 # App Hábitos — Backend
 
-API REST del proyecto App Hábitos, construida con **FastAPI**, **SQLModel**, **PostgreSQL** y **Alembic**.
+API REST del proyecto App Hábitos, construida con **FastAPI**, **SQLModel**, **PostgreSQL 18 + pgvector** y **Alembic**.
+
+El modelo de datos está especificado en [`docs/database.md`](docs/database.md).
 
 > Este repositorio parte del backend de la plantilla
 > [fastapi/full-stack-fastapi-template](https://github.com/fastapi/full-stack-fastapi-template)
@@ -23,9 +25,10 @@ app/
 │   └── routes/       # Endpoints: login, users, utils, private (solo dev)
 ├── core/             # Configuración (Settings), BD, seguridad
 ├── crud/             # Acceso a datos, un archivo por dominio (user.py…)
-├── models/           # Tablas SQLModel, un archivo por dominio (user.py…)
+├── models/           # Tablas SQLModel por dominio: user, identity, habits, tracking, ai, knowledge, safety
 ├── schemas/          # Esquemas de entrada/salida de la API (user.py, auth.py, common.py)
-├── services/         # Lógica de negocio (vacío por ahora)
+├── services/         # Lógica de negocio: progress.py (días y dinero), relapse.py (recaídas)
+├── seed.py           # Catálogos habit_type y trigger (idempotente)
 ├── email-templates/  # Plantillas HTML de correo
 └── main.py           # Aplicación FastAPI
 tests/                # Tests con pytest
@@ -42,12 +45,26 @@ cp .env.example .env
 ```
 
 Para cualquier entorno que no sea local cambia al menos `SECRET_KEY`,
-`FIRST_SUPERUSER_PASSWORD` y `POSTGRES_PASSWORD` (con `FASTAPI_ENV` vacío, la app
+`FIRST_SUPERUSER_PASSWORD`, `POSTGRES_PASSWORD` y `DATA_ENCRYPTION_KEY` (con `FASTAPI_ENV` vacío, la app
 se niega a arrancar si alguno sigue siendo `changethis`). Puedes generar un secreto con:
 
 ```bash
 python -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
+
+### Cifrado de datos sensibles
+
+Las columnas sensibles (`user_habit.personal_reason`, `checkin.note`, `relapse.note`,
+`chat_message.content`, `user_memory.summary`) se cifran en la aplicación con el tipo
+`EncryptedText` (Fernet) y la clave `DATA_ENCRYPTION_KEY`; la base solo ve texto cifrado.
+Genera una clave propia con:
+
+```bash
+docker compose exec backend python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Guárdala fuera del repositorio: **si se pierde, esos datos no se pueden recuperar**, y si
+se cambia sin migrar los datos, dejarán de poder leerse.
 
 ## Cómo levantar el entorno
 
@@ -61,11 +78,12 @@ Esto arranca:
 |-----------|------------------------------|-----------------------------------------------|
 | `backend` | http://localhost:8000        | API con recarga en caliente (`fastapi dev`)   |
 |           | http://localhost:8000/docs   | Documentación interactiva (Swagger UI)        |
-| `db`      | `localhost:5432`             | PostgreSQL 18 (volumen `app-db-data`)         |
+| `db`      | `localhost:5432`             | PostgreSQL 18 + pgvector (volumen `app-db-data`) |
 | `adminer` | http://localhost:8080        | Administrador web de la BD (servidor: `db`)   |
 
 Al arrancar, el contenedor `backend` ejecuta `scripts/prestart.sh`, que aplica las
-migraciones pendientes y crea el superusuario inicial (`FIRST_SUPERUSER`).
+migraciones pendientes, carga los catálogos (`python app/seed.py`, idempotente) y crea
+el superusuario inicial (`FIRST_SUPERUSER`).
 
 El código está montado como volumen, así que cualquier cambio en `app/` recarga el
 servidor automáticamente. Si cambias dependencias (`pyproject.toml`), reconstruye:
@@ -91,7 +109,10 @@ O desde `/docs`, con el botón **Authorize**.
 
 ## Tests
 
-Los tests usan la base de datos del entorno de desarrollo (el superusuario debe existir):
+Los tests usan la base de datos del entorno de desarrollo (el superusuario debe existir).
+Los tests de modelos y servicios corren dentro de una transacción que se revierte al
+terminar, pero los de la API de la plantilla borran todos los usuarios al final: después
+de correrlos, vuelve a crear el superusuario con `docker compose restart backend`.
 
 ```bash
 docker compose exec backend bash scripts/test.sh
@@ -114,6 +135,10 @@ docker compose exec backend bash scripts/format.sh   # corrige y formatea con ru
 
 Las migraciones viven en `app/alembic/versions/`. Después de crear o cambiar un modelo
 en `app/models/` (y exportarlo en `app/models/__init__.py` para que Alembic lo vea):
+
+> Revisa siempre la migración generada: autogenerate no detecta triggers, funciones ni
+> extensiones, y hay que ajustar a mano los índices parciales, los `DESC`, los de pgvector
+> y los tipos propios (`EncryptedText` debe quedar como `sa.Text()`).
 
 ```bash
 # 1. Generar la migración a partir de los modelos

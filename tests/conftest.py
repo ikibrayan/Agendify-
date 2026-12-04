@@ -22,6 +22,24 @@ def db() -> Generator[Session]:
         session.commit()
 
 
+@pytest.fixture
+def session() -> Generator[Session]:
+    """Sesión aislada: todo lo del test se revierte al terminar.
+
+    ``session.commit()`` dentro del test solo libera un SAVEPOINT, y
+    ``session.rollback()`` vuelve al último SAVEPOINT (útil tras un IntegrityError).
+    """
+    connection = engine.connect()
+    transaction = connection.begin()
+    test_session = Session(bind=connection, join_transaction_mode="create_savepoint")
+    try:
+        yield test_session
+    finally:
+        test_session.close()
+        transaction.rollback()
+        connection.close()
+
+
 @pytest.fixture(scope="module")
 def client() -> Generator[TestClient]:
     with TestClient(app) as c:

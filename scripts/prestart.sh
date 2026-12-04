@@ -6,5 +6,8 @@ set -x
 # Run migrations
 alembic upgrade head
 
-# Create initial data in DB
+# Catálogos (habit_type, trigger): idempotente
+python app/seed.py
+
+# Create initial data in DB (superusuario)
 python app/initial_data.py

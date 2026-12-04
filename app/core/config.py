@@ -2,6 +2,7 @@ import warnings
 from pathlib import Path
 from typing import Annotated, Any, Literal, Self
 
+from cryptography.fernet import Fernet
 from pydantic import (
     BeforeValidator,
     EmailStr,
@@ -15,6 +16,10 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Raíz del repositorio (donde viven .env, pyproject.toml, etc.)
 BASE_DIR = Path(__file__).resolve().parents[2]
+
+# Clave de ejemplo de .env.example (base64 de "changethis" * 3 + "!!"): válida para
+# Fernet, pero pública. Igual que "changethis", solo se tolera en desarrollo.
+EXAMPLE_DATA_ENCRYPTION_KEY = "Y2hhbmdldGhpc2NoYW5nZXRoaXNjaGFuZ2V0aGlzISE="
 
 
 def parse_cors(value: Any) -> list[str] | Any:
@@ -82,10 +87,27 @@ class Settings(BaseSettings):
     FIRST_SUPERUSER: EmailStr
     FIRST_SUPERUSER_PASSWORD: str
 
+    # Clave Fernet (32 bytes en base64 url-safe) para las columnas EncryptedText.
+    # Si se pierde, los datos cifrados no se pueden recuperar.
+    DATA_ENCRYPTION_KEY: str
+
+    @field_validator("DATA_ENCRYPTION_KEY")
+    @classmethod
+    def _validate_data_encryption_key(cls, value: str) -> str:
+        try:
+            Fernet(value.encode())
+        except ValueError:
+            raise ValueError(
+                "DATA_ENCRYPTION_KEY must be 32 url-safe base64-encoded bytes. "
+                'Generate one with: python -c "from cryptography.fernet import '
+                'Fernet; print(Fernet.generate_key().decode())"'
+            )
+        return value
+
     def _check_default_secret(self, var_name: str, value: str | None) -> None:
-        if value == "changethis":
+        if value in ("changethis", EXAMPLE_DATA_ENCRYPTION_KEY):
             message = (
-                f'The value of {var_name} is "changethis", '
+                f"The value of {var_name} is the insecure example value, "
                 "for security, please change it, at least for deployments."
             )
             if self.FASTAPI_ENV == "development":
@@ -101,6 +123,7 @@ class Settings(BaseSettings):
         self._check_default_secret(
             "FIRST_SUPERUSER_PASSWORD", self.FIRST_SUPERUSER_PASSWORD
         )
+        self._check_default_secret("DATA_ENCRYPTION_KEY", self.DATA_ENCRYPTION_KEY)
 
         return self
 
